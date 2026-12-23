@@ -4,6 +4,7 @@ const { Server } = require('socket.io');
 const path = require('path');
 const bcrypt = require('bcryptjs');
 const fs = require('fs');
+const { google } = require('googleapis');
 
 const app = express();
 const server = http.createServer(app);
@@ -15,19 +16,89 @@ const io = new Server(server, {
 app.use(express.static(path.join(__dirname, 'public')));
 
 const DB_FILE = path.join(__dirname, 'database.json');
+const DRIVE_FILE_ID = process.env.GOOGLE_DRIVE_FILE_ID;
+const CLIENT_EMAIL = process.env.GOOGLE_CLIENT_EMAIL;
+const RAW_PRIVATE_KEY = process.env.GOOGLE_PRIVATE_KEY;
+
+let driveClient = null;
+if (DRIVE_FILE_ID && CLIENT_EMAIL && RAW_PRIVATE_KEY) {
+    const privateKey = RAW_PRIVATE_KEY.includes('\\n')
+        ? RAW_PRIVATE_KEY.replace(/\\n/g, '\n')
+        : RAW_PRIVATE_KEY;
+
+    const auth = new google.auth.JWT({
+        email: CLIENT_EMAIL,
+        key: privateKey,
+        scopes: ['https://www.googleapis.com/auth/drive']
+    });
+    driveClient = google.drive({ version: 'v3', auth });
+}
 
 let dbData = { users: {}, chats: {} };
-if (fs.existsSync(DB_FILE)) {
-    try {
-        const fileContent = fs.readFileSync(DB_FILE, 'utf8');
-        dbData = JSON.parse(fileContent);
-    } catch (e) {
-        console.log("خطأ في قراءة ملف القاعدة، يتم البدء ببيانات جديدة.");
+let saveTimer = null;
+let saveQueue = Promise.resolve();
+
+async function initDatabase() {
+    if (driveClient) {
+        try {
+            const res = await driveClient.files.get({
+                fileId: DRIVE_FILE_ID,
+                alt: 'media'
+            });
+            const parsed = typeof res.data === 'string' ? JSON.parse(res.data || '{}') : res.data;
+            dbData = {
+                users: parsed.users || {},
+                chats: parsed.chats || {}
+            };
+            fs.writeFileSync(DB_FILE, JSON.stringify(dbData, null, 2), 'utf8');
+            console.log('✅ تم تحميل database.json من Google Drive');
+            return;
+        } catch (err) {
+            console.error('⚠️ تعذر التحميل من Google Drive، سيتم الرجوع للملف المحلي:', err.message);
+        }
+    }
+
+    if (fs.existsSync(DB_FILE)) {
+        try {
+            const fileContent = fs.readFileSync(DB_FILE, 'utf8');
+            const parsed = JSON.parse(fileContent || '{}');
+            dbData = {
+                users: parsed.users || {},
+                chats: parsed.chats || {}
+            };
+        } catch (e) {
+            console.log("خطأ في قراءة ملف القاعدة، يتم البدء ببيانات جديدة.");
+        }
     }
 }
 
+async function flushDatabaseToDrive() {
+    const serialized = JSON.stringify(dbData, null, 2);
+    fs.writeFileSync(DB_FILE, serialized, 'utf8');
+
+    if (!driveClient) return;
+
+    saveQueue = saveQueue.then(async () => {
+        try {
+            await driveClient.files.update({
+                fileId: DRIVE_FILE_ID,
+                media: {
+                    mimeType: 'application/json',
+                    body: serialized
+                }
+            });
+        } catch (err) {
+            console.error('❌ فشل حفظ database.json في Google Drive:', err.message);
+        }
+    });
+    await saveQueue;
+}
+
 function saveDatabase() {
-    fs.writeFileSync(DB_FILE, JSON.stringify(dbData, null, 2), 'utf8');
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+        flushDatabaseToDrive();
+    }, 800);
 }
 
 const onlineUsers = new Map(); 
@@ -378,4 +449,6 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`🚀 -Nexus-messenger v23.0 يعمل بنجاح على المنفذ: ${PORT}`));
+initDatabase().then(() => {
+    server.listen(PORT, () => console.log(`🚀 -Nexus-messenger v23.0 يعمل بنجاح على المنفذ: ${PORT}`));
+});
