@@ -1,4 +1,4 @@
-const express = require('express');
+560898const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const path = require('path');
@@ -47,6 +47,17 @@ function getChatKey(user1, user2) {
 function broadcastOnlineStatus() {
     const onlineList = Array.from(onlineUsers.keys());
     io.emit('online_users_status', onlineList);
+}
+
+function emitTypingState(sender, to, isTyping, isGroup) {
+    if (isGroup) {
+        socket.broadcast?.emit?.('display_typing', { from: sender, to, isTyping });
+    } else {
+        const recipientSocketId = onlineUsers.get(to);
+        if (recipientSocketId) {
+            io.to(recipientSocketId).emit('display_typing', { from: sender, to: sender, isTyping });
+        }
+    }
 }
 
 io.on('connection', (socket) => {
@@ -288,11 +299,11 @@ io.on('connection', (socket) => {
         if (!sender) return;
 
         if (isGroup) {
-            socket.broadcast.emit('display_typing', { from: sender, to, isTyping });
+            socket.broadcast.emit('display_typing', { from: sender, to, isTyping: !!isTyping });
         } else {
             const recipientSocketId = onlineUsers.get(to);
             if (recipientSocketId) {
-                io.to(recipientSocketId).emit('display_typing', { from: sender, to: sender, isTyping });
+                io.to(recipientSocketId).emit('display_typing', { from: sender, to: sender, isTyping: !!isTyping });
             }
         }
     });
@@ -315,6 +326,7 @@ io.on('connection', (socket) => {
             if (!dbData.chats[to]) dbData.chats[to] = [];
             dbData.chats[to].push(payload);
             saveDatabase();
+            socket.broadcast.emit('display_typing', { from: sender, to, isTyping: false });
             io.emit('receive_group_message', payload);
         } else {
             const chatKey = getChatKey(sender, to);
@@ -323,7 +335,10 @@ io.on('connection', (socket) => {
             saveDatabase();
 
             const recipientSocketId = onlineUsers.get(to);
-            if (recipientSocketId) io.to(recipientSocketId).emit('receive_message', payload);
+            if (recipientSocketId) {
+                io.to(recipientSocketId).emit('display_typing', { from: sender, to: sender, isTyping: false });
+                io.to(recipientSocketId).emit('receive_message', payload);
+            }
             socket.emit('receive_message', payload);
         }
     });
@@ -356,10 +371,11 @@ io.on('connection', (socket) => {
                 onlineUsers.delete(user);
             }
             socketToUser.delete(socket.id);
+            io.emit('display_typing', { from: user, to: user, isTyping: false });
             broadcastOnlineStatus();
         }
     });
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`🚀 -Nexus-messenger v22.0 يعمل بنجاح على المنفذ: ${PORT}`));
+server.listen(PORT, () => console.log(`🚀 -Nexus-messenger v23.0 يعمل بنجاح على المنفذ: ${PORT}`));
