@@ -268,6 +268,13 @@
                 </div>
 
                 <div class="flex items-center justify-between p-3 bg-slate-100 dark:bg-slate-800 rounded-2xl">
+                    <span class="text-sm font-bold text-slate-700 dark:text-slate-300">الإشعارات:</span>
+                    <button type="button" id="enableNotifBtn" class="px-3 py-2 bg-emerald-500 text-slate-950 font-bold rounded-xl text-xs shadow">
+                        <span id="notifStatusText">فحص / تفعيل</span>
+                    </button>
+                </div>
+
+                <div class="flex items-center justify-between p-3 bg-slate-100 dark:bg-slate-800 rounded-2xl">
                     <span class="text-sm font-bold text-slate-700 dark:text-slate-300">مظهر التطبيق:</span>
                     <button type="button" id="toggleThemeBtn" class="px-4 py-2 bg-cyan-500 text-slate-950 font-bold rounded-xl text-xs flex items-center gap-2 shadow">
                         <i id="themeIcon" class="fa-solid fa-moon"></i>
@@ -292,14 +299,121 @@
         let myName = "", myEmail = "", currentTarget = "", peerConnection, localStream;
         let mediaRecorder, audioChunks = [], isRecording = false;
         let isCodeStep = false;
-        let typingTimeout;
-        
+        let myTypingTimer, lastTypingEmit = 0;
+
+        const SITE_ICON = "https://cdn.phototourl.com/member/2026-10-30-b138def7-8ffd-4d03-ad72-92deeb35ed72.png";
         const DEFAULT_USER_AVATAR = "https://cdn.phototourl.com/anon/2026-11-16-9f87e488-3e6b-4425-827a-d84b8fe352be.png";
         let currentAvatarUrl = localStorage.getItem('nexus_avatar') || DEFAULT_USER_AVATAR;
         let globalUsersAvatars = {};
         let serverContacts = [];
         let onlineUsersStatus = [];
         let myFriendRequests = [];
+
+        // تتبع حالة "يكتب الآن" لكل مستخدم بشكل مستقل لمنع التعليق
+        const typingStateMap = new Map();
+
+        function syncNotificationButton() {
+            const el = document.getElementById('notifStatusText');
+            if (!el) return;
+            if (!('Notification' in window)) {
+                el.innerText = 'غير مدعوم';
+                return;
+            }
+            if (Notification.permission === 'granted') el.innerText = 'مفعّلة ✓';
+            else if (Notification.permission === 'denied') el.innerText = 'محظورة';
+            else el.innerText = 'تفعيل الآن';
+        }
+
+        async function requestNotificationPermissionOnEntry() {
+            syncNotificationButton();
+            if (!('Notification' in window)) return;
+            if (Notification.permission === 'default') {
+                try {
+                    await Notification.requestPermission();
+                } catch (_) {}
+            }
+            syncNotificationButton();
+        }
+
+        function playAlertSound() {
+            try {
+                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(880, ctx.currentTime);
+                gain.gain.setValueAtTime(0.06, ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start();
+                osc.stop(ctx.currentTime + 0.18);
+            } catch (_) {}
+        }
+
+        function showSystemNotification(title, body, avatarUrl, targetUser) {
+            playAlertSound();
+            if (!('Notification' in window) || Notification.permission !== 'granted') return;
+            if (document.visibilityState === 'visible' && currentTarget === targetUser) return;
+
+            const n = new Notification(title, {
+                body: body || 'رسالة جديدة',
+                icon: avatarUrl || SITE_ICON,
+                badge: SITE_ICON,
+                tag: `nexus-${targetUser || 'general'}`,
+                renotify: true
+            });
+            n.onclick = () => {
+                window.focus();
+                if (targetUser) {
+                    const c = serverContacts.find(x => x.username === targetUser);
+                    selectContact(targetUser, globalUsersAvatars[targetUser] || DEFAULT_USER_AVATAR, !!c?.isGroup);
+                }
+                n.close();
+            };
+        }
+
+        function setUserTyping(username, isTyping) {
+            if (!username) return;
+            const prev = typingStateMap.get(username);
+            if (prev?.timer) clearTimeout(prev.timer);
+
+            if (!isTyping) {
+                typingStateMap.delete(username);
+                renderHeaderStatus();
+                return;
+            }
+
+            const timer = setTimeout(() => {
+                typingStateMap.delete(username);
+                renderHeaderStatus();
+            }, 2500);
+
+            typingStateMap.set(username, { active: true, timer });
+            renderHeaderStatus();
+        }
+
+        function renderHeaderStatus() {
+            const statusArea = document.getElementById('headerStatusArea');
+            if (!statusArea) return;
+
+            if (!currentTarget) {
+                statusArea.innerHTML = `<p id="targetStatus" class="text-[10px] text-slate-500">حفظ دائم وسريع</p>`;
+                return;
+            }
+
+            if (typingStateMap.has(currentTarget)) {
+                statusArea.innerHTML = `
+                    <div class="flex items-center gap-1.5 text-cyan-400 text-[10px] font-bold">
+                        <span>يكتب الآن</span>
+                        <div class="typing-dots"><span></span><span></span><span></span></div>
+                    </div>
+                `;
+            } else {
+                const isOnline = onlineUsersStatus.includes(currentTarget);
+                statusArea.innerHTML = `<p id="targetStatus" class="text-[10px] ${isOnline ? 'text-emerald-400' : 'text-slate-500'}">${isOnline ? 'متصل الآن' : 'محادثة آمنة ومشفرة'}</p>`;
+            }
+        }
 
         window.addEventListener('DOMContentLoaded', () => {
             const savedTheme = localStorage.getItem('nexus_theme') || 'dark';
@@ -313,8 +427,11 @@
                 document.getElementById('themeIcon').className = "fa-solid fa-moon";
             }
 
+            requestNotificationPermissionOnEntry();
             checkAutoLogin();
         });
+
+        document.getElementById('enableNotifBtn')?.addEventListener('click', requestNotificationPermissionOnEntry);
 
         function checkAutoLogin() {
             const savedUser = localStorage.getItem('nexus_user');
@@ -339,6 +456,7 @@
                         document.getElementById('myEmailDisplay').innerText = myEmail;
                         document.getElementById('authModal').classList.add('hidden');
                         renderContactsList();
+                        requestNotificationPermissionOnEntry();
                     } else {
                         localStorage.removeItem('nexus_user');
                         localStorage.removeItem('nexus_email');
@@ -520,6 +638,7 @@
                     document.getElementById('myEmailDisplay').innerText = myEmail;
                     document.getElementById('authModal').classList.add('hidden');
                     renderContactsList();
+                    requestNotificationPermissionOnEntry();
                 }
             });
         };
@@ -535,29 +654,35 @@
         document.getElementById('logoutBtn').addEventListener('click', logout);
         document.getElementById('logoutBtn').addEventListener('touchstart', (e) => { e.preventDefault(); logout(); });
 
-        document.getElementById('msgInput')?.addEventListener('input', () => {
+        function sendTypingSignal(isTyping) {
             if (!currentTarget) return;
             const currentObj = serverContacts.find(c => c.username === currentTarget);
-            socket.emit('typing', { to: currentTarget, isTyping: true, isGroup: currentObj?.isGroup });
-            
-            clearTimeout(typingTimeout);
-            typingTimeout = setTimeout(() => {
-                socket.emit('typing', { to: currentTarget, isTyping: false, isGroup: currentObj?.isGroup });
-            }, 1500);
+            socket.emit('typing', { to: currentTarget, isTyping, isGroup: !!currentObj?.isGroup });
+        }
+
+        document.getElementById('msgInput')?.addEventListener('input', (e) => {
+            if (!currentTarget) return;
+            const hasText = e.target.value.trim().length > 0;
+            const now = Date.now();
+
+            if (!hasText) {
+                clearTimeout(myTypingTimer);
+                sendTypingSignal(false);
+                return;
+            }
+
+            if (now - lastTypingEmit > 700) {
+                lastTypingEmit = now;
+                sendTypingSignal(true);
+            }
+
+            clearTimeout(myTypingTimer);
+            myTypingTimer = setTimeout(() => sendTypingSignal(false), 1200);
         });
 
         socket.on('display_typing', data => {
-            if (data.from === currentTarget || data.to === currentTarget) {
-                const statusArea = document.getElementById('headerStatusArea');
-                if (statusArea) {
-                    statusArea.innerHTML = `
-                        <div class="flex items-center gap-1.5 text-cyan-400 text-[10px] font-bold">
-                            <span>يكتب الآن</span>
-                            <div class="typing-dots"><span></span><span></span><span></span></div>
-                        </div>
-                    `;
-                }
-            }
+            if (!data?.from || data.from === myName) return;
+            setUserTyping(data.from, !!data.isTyping);
         });
 
         const toggleVoiceRecording = async () => {
@@ -642,7 +767,6 @@
         document.getElementById('openGroupSecBtn').addEventListener('click', openCreateGroupSection);
         document.getElementById('openGroupSecBtn').addEventListener('touchstart', (e) => { e.preventDefault(); openCreateGroupSection(); });
 
-        // تفعيل زر إرسال طلب الصداقة بالضغط واللمس بشكل مؤكد
         const sendFriendReq = () => {
             const input = document.getElementById('searchUserInput');
             const resText = document.getElementById('searchUserResult');
@@ -667,6 +791,12 @@
         socket.on('new_friend_request', data => {
             myFriendRequests = data.requests || [];
             updateRequestsBadge();
+            showSystemNotification(
+                'طلب صداقة جديد',
+                `أرسل ${data.from} طلب صداقة إليك`,
+                globalUsersAvatars[data.from] || DEFAULT_USER_AVATAR,
+                data.from
+            );
         });
 
         socket.on('friend_request_accepted', data => {
@@ -753,6 +883,7 @@
         socket.on('online_users_status', list => {
             onlineUsersStatus = list;
             renderContactsList();
+            renderHeaderStatus();
         });
 
         function renderContactsList() {
@@ -767,6 +898,7 @@
                 const isOnline = onlineUsersStatus.includes(c.username);
                 const dotColor = c.isGroup ? 'bg-cyan-500' : (isOnline ? 'bg-emerald-500' : 'bg-slate-400');
                 const avatarSrc = globalUsersAvatars[c.username] || DEFAULT_USER_AVATAR;
+                const isTyping = typingStateMap.has(c.username);
                 
                 const div = document.createElement('div');
                 div.className = "p-3 rounded-2xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800/80 cursor-pointer flex items-center justify-between transition shadow-sm active:scale-95";
@@ -775,7 +907,7 @@
                         <img src="${avatarSrc}" class="w-10 h-10 rounded-full object-cover border border-cyan-500/30">
                         <div>
                             <span class="font-bold text-sm text-slate-800 dark:text-slate-200 block">${c.username} ${c.isGroup ? '(مجتمع)' : ''}</span>
-                            <span class="text-[10px] text-slate-400">${c.isGroup ? 'مجتمع' : (isOnline ? 'متصل الان' : 'غير متصل')}</span>
+                            <span class="text-[10px] ${isTyping ? 'text-cyan-400 font-bold' : 'text-slate-400'}">${isTyping ? 'يكتب الآن...' : (c.isGroup ? 'مجتمع' : (isOnline ? 'متصل الان' : 'غير متصل'))}</span>
                         </div>
                     </div>
                     <span class="w-2.5 h-2.5 ${dotColor} rounded-full"></span>
@@ -791,7 +923,7 @@
             currentTarget = username;
             document.getElementById('targetUsername').innerText = username;
             document.getElementById('targetAvatarImg').src = avatar;
-            document.getElementById('headerStatusArea').innerHTML = `<p id="targetStatus" class="text-[10px] text-slate-500">محادثة آمنة ومشفرة</p>`;
+            renderHeaderStatus();
             if (isGroup) {
                 document.getElementById('callButtons').classList.add('hidden');
                 socket.emit('get_group_history', { groupName: username }, history => { renderServerMessages(history); });
@@ -806,7 +938,10 @@
         document.getElementById('showSidebarBtn').addEventListener('click', showSidebar);
         document.getElementById('showSidebarBtn').addEventListener('touchstart', (e) => { e.preventDefault(); showSidebar(); });
 
-        const openSettings = () => document.getElementById('settingsModal').classList.remove('hidden');
+        const openSettings = () => {
+            syncNotificationButton();
+            document.getElementById('settingsModal').classList.remove('hidden');
+        };
         document.getElementById('openSettingsBtn').addEventListener('click', openSettings);
         document.getElementById('openSettingsBtn').addEventListener('touchstart', (e) => { e.preventDefault(); openSettings(); });
 
@@ -871,6 +1006,8 @@
         function sendGif(url) {
             if (!currentTarget) return;
             const currentObj = serverContacts.find(c => c.username === currentTarget);
+            clearTimeout(myTypingTimer);
+            sendTypingSignal(false);
             socket.emit('send_message', { to: currentTarget, message: '', file: url, fileType: 'gif', isGroup: currentObj?.isGroup });
             document.getElementById('gifPicker').classList.add('hidden');
         }
@@ -880,6 +1017,8 @@
             const input = document.getElementById('msgInput');
             if (input.value.trim() && currentTarget) {
                 const currentObj = serverContacts.find(c => c.username === currentTarget);
+                clearTimeout(myTypingTimer);
+                sendTypingSignal(false);
                 socket.emit('send_message', { to: currentTarget, message: input.value.trim(), isGroup: currentObj?.isGroup });
                 input.value = '';
             }
@@ -892,6 +1031,8 @@
             const reader = new FileReader();
             reader.onload = function(e) {
                 const currentObj = serverContacts.find(c => c.username === currentTarget);
+                clearTimeout(myTypingTimer);
+                sendTypingSignal(false);
                 socket.emit('send_message', { to: currentTarget, message: '', file: e.target.result, fileType: isVideo ? 'video' : 'image', isGroup: currentObj?.isGroup });
             };
             reader.readAsDataURL(file);
@@ -899,6 +1040,11 @@
         });
 
         socket.on('receive_message', data => {
+            if (data.from !== myName) {
+                setUserTyping(data.from, false);
+                const preview = data.message || (data.fileType === 'audio' ? 'رسالة صوتية' : data.fileType === 'video' ? 'مقطع فيديو' : 'صورة / GIF');
+                showSystemNotification(data.from, preview, globalUsersAvatars[data.from] || DEFAULT_USER_AVATAR, data.from);
+            }
             const partner = data.from === myName ? data.to : data.from;
             if (partner === currentTarget) {
                 appendSingleMessage(data);
@@ -906,6 +1052,11 @@
         });
 
         socket.on('receive_group_message', data => {
+            if (data.from !== myName) {
+                setUserTyping(data.from, false);
+                const preview = data.message || 'مرفق جديد في المجتمع';
+                showSystemNotification(`${data.to} - ${data.from}`, preview, SITE_ICON, data.to);
+            }
             if (data.to === currentTarget) {
                 appendSingleMessage(data);
             }
@@ -976,6 +1127,7 @@
         document.getElementById('videoCallBtn').addEventListener('touchstart', (e) => { e.preventDefault(); videoCallHandler(); });
 
         socket.on('incoming_call', async ({ from, offer, isVideo }) => {
+            showSystemNotification('مكالمة واردة', `يتصل بك ${from} الآن`, globalUsersAvatars[from] || DEFAULT_USER_AVATAR, from);
             if (confirm(`مكالمة واردة من ${from}.. هل تريد الرد؟`)) {
                 currentTarget = from;
                 document.getElementById('callOverlay').classList.remove('hidden');
